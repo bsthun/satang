@@ -1,0 +1,39 @@
+services:
+  postgres:
+    image: postgres:17
+    container_name: satang-postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - satang-postgres-data:/var/lib/postgresql/data
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: satang1
+      POSTGRES_DB: satang1
+    cpus: 2.0
+    mem_limit: 2G
+    memswap_limit: 2G
+    restart: no
+    logging:
+      driver: none
+
+  mysql:
+    image: mysql:8
+    container_name: satang-mysql
+    ports:
+      - "3306:3306"
+    volumes:
+      - satang-mysql-data:/var/lib/mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: satang1
+      MYSQL_DATABASE: satang1
+    cpus: 2.0
+    mem_limit: 2G
+    memswap_limit: 2G
+    restart: no
+    logging:
+      driver: none
+
+volumes:
+  satang-postgres-data:
+  satang-mysql-data:
