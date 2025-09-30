@@ -12,19 +12,19 @@ import (
 	"github.com/openai/openai-go/shared"
 )
 
-func (r *Service) AnalyzeSlip(ctx context.Context, imageUrl string, prompt string) (*payload.SlipData, error) {
+func (r *Service) AnalyzeSlip(ctx context.Context, imageUrl string) (*payload.SlipData, error) {
 	// * create openai messages for image analysis
 	var messages []openai.ChatCompletionMessageParamUnion
 
 	// * add system message for json response
-	systemContent := "Analyze the image to determine if it's a valid Thai payment slip. If it is, extract the transaction reference number, recipient name, and amount (to 2 decimal places). If it's not a valid Thai payment slip, return null. Respond with valid JSON only."
+	systemContent := "Analyze the image to determine if it's a valid Thai payment slip. If it is, extract the transaction reference number, recipient name, amount (to 2 decimal places), transaction date/time, sender account number, sender account name, receiver account number, and transaction type. If it's not a valid Thai payment slip, return null. Respond with valid JSON only."
 	messages = append(messages, openai.SystemMessage(systemContent))
 
 	// * add user content parts
 	var userContentParts []openai.ChatCompletionContentPartUnionParam
 
 	// * add text prompt
-	userContentParts = append(userContentParts, openai.TextContentPart(prompt))
+	userContentParts = append(userContentParts, openai.TextContentPart("Analyze the following image:"))
 
 	// * add image content
 	userContentParts = append(userContentParts, openai.ImageContentPart(openai.ChatCompletionContentPartImageImageURLParam{
@@ -74,6 +74,26 @@ func (r *Service) AnalyzeSlip(ctx context.Context, imageUrl string, prompt strin
 											"amount": map[string]any{
 												"type":        "number",
 												"description": "Payment amount rounded to 2 decimal places",
+											},
+											"transactionTime": map[string]any{
+												"type":        []interface{}{"string", "null"},
+												"description": "Transaction date/time in ISO format or null if not found",
+											},
+											"fromAccountNo": map[string]any{
+												"type":        []interface{}{"string", "null"},
+												"description": "Sender's account number or null if not found",
+											},
+											"fromAccountName": map[string]any{
+												"type":        []interface{}{"string", "null"},
+												"description": "Sender's account name or null if not found",
+											},
+											"toAccountNo": map[string]any{
+												"type":        []interface{}{"string", "null"},
+												"description": "Receiver's account number or null if not found",
+											},
+											"transactionType": map[string]any{
+												"type":        []interface{}{"string", "null"},
+												"description": "Type of transaction or null if not found",
 											},
 										},
 										"required": []string{"referenceNo", "recipientName", "amount"},
@@ -150,6 +170,15 @@ func (r *Service) AnalyzeSlip(ctx context.Context, imageUrl string, prompt strin
 	// * validate slip data
 	if slipData.ReferenceNo == "" || slipData.RecipientName == "" || slipData.Amount <= 0 {
 		return nil, gut.Err(false, "incomplete payment slip data", nil)
+	}
+
+	// * parse transaction time if present
+	if transTimeValue, ok := resultValue.(map[string]interface{})["transactionTime"]; ok && transTimeValue != nil {
+		if timeStr, ok := transTimeValue.(string); ok && timeStr != "" {
+			if parsedTime, err := time.Parse(time.RFC3339, timeStr); err == nil {
+				slipData.TransactionTime = &parsedTime
+			}
+		}
 	}
 
 	return &slipData, nil

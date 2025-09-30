@@ -7,7 +7,7 @@ import (
 	"github.com/bsthun/gut"
 )
 
-func (r *Service) RemoveRecipient(ctx context.Context, recurringId, recipientId uint64) *gut.ErrorInstance {
+func (r *Service) RecipientRemove(ctx context.Context, recurringId, recipientId uint64) *gut.ErrorInstance {
 	// * remove recipient
 	err := r.database.P().RecurringRecipientDelete(ctx, &psql.RecurringRecipientDeleteParams{
 		RecurringId: &recurringId,

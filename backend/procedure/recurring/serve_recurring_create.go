@@ -8,7 +8,7 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-func (r *Service) CreateRecurring(ctx context.Context, billerId, serverId uint64, name string, amount float64) (*psql.Recurring, *gut.ErrorInstance) {
+func (r *Service) RecurringCreate(ctx context.Context, billerId, serverId uint64, name string, amount float64) (*psql.Recurring, *gut.ErrorInstance) {
 	// * check if recurring already exists
 	existing, _ := r.database.P().RecurringGetByNameAndServer(ctx, &psql.RecurringGetByNameAndServerParams{
 		Name:     &name,

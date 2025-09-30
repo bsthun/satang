@@ -25,3 +25,12 @@ SET amount = sqlc.narg(amount),
     config = sqlc.narg(config)
 WHERE id = sqlc.narg(id)
 RETURNING *;
+
+-- name: RecurringListByServer :many
+SELECT sqlc.embed(recurrings),
+       sqlc.embed(users),
+       (SELECT COUNT(*)::BIGINT FROM recurring_recipients WHERE recurring_recipients.recurring_id = recurrings.id AND ended = false) AS active_recipient_count
+FROM recurrings
+JOIN users ON recurrings.biller_id = users.id
+WHERE recurrings.server_id = $1
+ORDER BY recurrings.created_at DESC;

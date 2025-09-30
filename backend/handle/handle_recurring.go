@@ -9,7 +9,6 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
-// HandleRecurring manages recurring payment operations
 func (r *Handler) HandleRecurring(s *discordgo.Session, i *discordgo.InteractionCreate) error {
 	// * get subcommand group options
 	options := i.ApplicationCommandData().Options[0]
@@ -22,6 +21,8 @@ func (r *Handler) HandleRecurring(s *discordgo.Session, i *discordgo.Interaction
 		return r.handleRecurringRecipient(s, i, subcommand.Options)
 	case "snap":
 		return r.handleRecurringSnap(s, i, subcommand.Options)
+	case "list":
+		return r.handleRecurringList(s, i, subcommand.Options)
 	default:
 		return r.respondError(s, i, "unknown recurring subcommand")
 	}
@@ -53,7 +54,7 @@ func (r *Handler) handleRecurringCreate(s *discordgo.Session, i *discordgo.Inter
 	}
 
 	// * create recurring
-	_, er = r.recurring.CreateRecurring(context.Background(), *biller.Id, *server.Id, name, amount)
+	_, er = r.recurring.RecurringCreate(context.Background(), *biller.Id, *server.Id, name, amount)
 	if er != nil {
 		return r.respondError(s, i, er.Error())
 	}
@@ -122,7 +123,7 @@ func (r *Handler) handleRecurringRecipient(s *discordgo.Session, i *discordgo.In
 	// * add or remove recipient
 	if action == "add" {
 		amount, _ := strconv.ParseFloat(*recurring.Amount, 64)
-		er = r.recurring.AddRecipient(context.Background(), *recurring.Id, *recipient.Id, amount)
+		er = r.recurring.RecipientAdd(context.Background(), *recurring.Id, *recipient.Id, amount)
 		if er != nil {
 			return r.respondError(s, i, er.Error())
 		}
@@ -133,7 +134,7 @@ func (r *Handler) handleRecurringRecipient(s *discordgo.Session, i *discordgo.In
 			},
 		})
 	} else {
-		er = r.recurring.RemoveRecipient(context.Background(), *recurring.Id, *recipient.Id)
+		er = r.recurring.RecipientRemove(context.Background(), *recurring.Id, *recipient.Id)
 		if er != nil {
 			return r.respondError(s, i, er.Error())
 		}
@@ -181,17 +182,193 @@ func (r *Handler) handleRecurringSnap(s *discordgo.Session, i *discordgo.Interac
 		return r.respondError(s, i, "you are not the owner of this recurring payment")
 	}
 
-	// * create round
-	round, er := r.recurring.SnapRecurring(context.Background(), *recurring.Id)
-	if er != nil {
-		return r.respondError(s, i, er.Error())
+	// * send processing response to prevent timeout
+	err = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseDeferredChannelMessageWithSource,
+	})
+	if err != nil {
+		return err
 	}
 
-	// * respond success
-	return s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{
-			Content: fmt.Sprintf("✅ Created round #%d for recurring payment '%s'", *round.Id, recurringName),
+	// * create round and process payments
+	result, er := r.recurring.RecurringSnap(context.Background(), *recurring.Id)
+	if er != nil {
+		errorMsg := fmt.Sprintf("❌ Failed to create recurring snap: %s", er.Error())
+		_, err = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
+			Content: &errorMsg,
+		})
+		return err
+	}
+
+	// * build rich embed message
+	embed := &discordgo.MessageEmbed{
+		Title: fmt.Sprintf("✅ Recurring Payment Snap Created: %s", result.RecurringName),
+		Color: 0x00ff00, // Green color
+		Footer: &discordgo.MessageEmbedFooter{
+			Text:    fmt.Sprintf("Created by %s", i.Member.User.Username),
+			IconURL: i.Member.User.AvatarURL(""),
 		},
+	}
+
+	// * round information
+	roundInfo := fmt.Sprintf("**Round ID:** #%d\n", result.RoundId)
+	roundInfo += fmt.Sprintf("**Total Amount:** %.2f THB\n", result.TotalAmount)
+	roundInfo += fmt.Sprintf("**Recipients:** %d people\n", result.RecipientCount)
+	roundInfo += fmt.Sprintf("**Remaining Balance:** %.2f THB", result.RemainingBalance)
+
+	embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+		Name:   "📊 Round Summary",
+		Value:  roundInfo,
+		Inline: false,
 	})
+
+	// * payment processing details
+	if len(result.ProcessedPayments) > 0 {
+		var paymentDetails string
+		for i, payment := range result.ProcessedPayments {
+			if i >= 10 {
+				paymentDetails += fmt.Sprintf("... and %d more recipients", len(result.ProcessedPayments)-10)
+				break
+			}
+
+			statusEmoji := "❌"
+			switch payment.Status {
+			case "paid":
+				statusEmoji = "✅"
+			case "can_be_paid":
+				statusEmoji = "💰"
+			case "partial_payment_available":
+				statusEmoji = "⚠️"
+			}
+
+			paymentDetails += fmt.Sprintf("%s **%s**: %.2f THB", statusEmoji, payment.RecipientName, payment.Amount)
+			if payment.PaidAmount > 0 && payment.Status != "paid" {
+				paymentDetails += fmt.Sprintf(" (%.2f THB available)", payment.PaidAmount)
+			}
+			paymentDetails += "\n"
+		}
+
+		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+			Name:   "👥 Recipient Payment Status",
+			Value:  paymentDetails,
+			Inline: false,
+		})
+	}
+
+	// * recent transactions if available
+	if len(result.RecentTransactions) > 0 {
+		var transactionText string
+		for i, tx := range result.RecentTransactions {
+			if i >= 5 {
+				break
+			}
+			transactionText += fmt.Sprintf("%.2f THB - %s (%s)\n",
+				tx.Amount, tx.ReferenceNo, tx.CreatedAt.Format("01/02 15:04"))
+		}
+
+		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+			Name:   "💳 Recent Payments",
+			Value:  transactionText,
+			Inline: false,
+		})
+	}
+
+	// * respond with rich embed
+	_, err = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
+		Embeds: &[]*discordgo.MessageEmbed{embed},
+	})
+	return err
+}
+
+func (r *Handler) handleRecurringList(s *discordgo.Session, i *discordgo.InteractionCreate, options []*discordgo.ApplicationCommandInteractionDataOption) error {
+	// * get server
+	server, err := r.database.P().ServerGetByDiscordIden(context.Background(), &i.GuildID)
+	if err != nil {
+		return r.respondError(s, i, "failed to get server")
+	}
+
+	// * send processing response to prevent timeout
+	err = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseDeferredChannelMessageWithSource,
+	})
+	if err != nil {
+		return err
+	}
+
+	// * get all recurring payments in server
+	recurrings, err := r.database.P().RecurringListByServer(context.Background(), server.Id)
+	if err != nil {
+		errorMsg := fmt.Sprintf("❌ Failed to get recurring payments: %s", err.Error())
+		_, err = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
+			Content: &errorMsg,
+		})
+		return err
+	}
+
+	// * build rich embed message
+	embed := &discordgo.MessageEmbed{
+		Title: fmt.Sprintf("📋 All Recurring Payments in Server"),
+		Color: 0x0099ff, // Blue color
+		Footer: &discordgo.MessageEmbedFooter{
+			Text:    fmt.Sprintf("Requested by %s", i.Member.User.Username),
+			IconURL: i.Member.User.AvatarURL(""),
+		},
+	}
+
+	if len(recurrings) == 0 {
+		embed.Description = "No recurring payments found in this server."
+		_, err = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
+			Embeds: &[]*discordgo.MessageEmbed{embed},
+		})
+		return err
+	}
+
+	// * group recurring payments by biller
+	billerMap := make(map[string][]psql.RecurringListByServerRow)
+	for _, recurring := range recurrings {
+		billerName := *recurring.User.BillerName
+		billerMap[billerName] = append(billerMap[billerName], recurring)
+	}
+
+	// * create fields for each biller
+	for billerName, userRecurrings := range billerMap {
+		var fieldValue string
+		for _, recurring := range userRecurrings {
+			amount, _ := strconv.ParseFloat(*recurring.Recurring.Amount, 64)
+			fieldValue += fmt.Sprintf("**%s** - %.2f THB\n", *recurring.Recurring.Name, amount)
+			fieldValue += fmt.Sprintf("└─ %d active recipients\n", *recurring.ActiveRecipientCount)
+			fieldValue += fmt.Sprintf("└─ Created: %s\n\n", recurring.Recurring.CreatedAt.Format("2006-01-02"))
+		}
+
+		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+			Name:   fmt.Sprintf("💰 %s's Recurring Payments", billerName),
+			Value:  fieldValue,
+			Inline: false,
+		})
+	}
+
+	// * add summary field
+	totalRecurrings := len(recurrings)
+	totalBillers := len(billerMap)
+	var totalAmount float64
+	for _, recurring := range recurrings {
+		amount, _ := strconv.ParseFloat(*recurring.Recurring.Amount, 64)
+		totalAmount += amount
+	}
+
+	summaryValue := fmt.Sprintf("**Total Recurring Payments:** %d\n", totalRecurrings)
+	summaryValue += fmt.Sprintf("**Total Billers:** %d\n", totalBillers)
+	summaryValue += fmt.Sprintf("**Total Amount:** %.2f THB", totalAmount)
+
+	embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
+		Name:   "📊 Summary",
+		Value:  summaryValue,
+		Inline: false,
+	})
+
+	// * respond with rich embed
+	_, err = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
+		Embeds: &[]*discordgo.MessageEmbed{embed},
+	})
+	return err
 }

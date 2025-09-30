@@ -6,7 +6,6 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
-// HandleRegister creates or updates a user with a biller name
 func (r *Handler) HandleRegister(s *discordgo.Session, i *discordgo.InteractionCreate) error {
 	// * get options
 	options := i.ApplicationCommandData().Options[0].Options

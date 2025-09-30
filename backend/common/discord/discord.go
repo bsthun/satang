@@ -163,7 +163,6 @@ func (r *Discord) registerCommands() error {
 			Name:        "satang",
 			Description: "Recurring payment reminder bot",
 			Options: []*discordgo.ApplicationCommandOption{
-				// * register command
 				{
 					Name:        "register",
 					Description: "Register your biller name",
@@ -244,9 +243,13 @@ func (r *Discord) registerCommands() error {
 								},
 							},
 						},
+						{
+							Name:        "list",
+							Description: "List all recurring payments in the server",
+							Type:        discordgo.ApplicationCommandOptionSubCommand,
+						},
 					},
 				},
-				// * payment command
 				{
 					Name:        "payment",
 					Description: "Record a payment with slip",
